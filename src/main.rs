@@ -1,6 +1,7 @@
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
+use cleactl::cli::external::ExternalCommandExitError;
 use cleactl::cli::{Cli, run};
 
 #[tokio::main]
@@ -13,6 +14,9 @@ async fn main() -> color_eyre::Result<()> {
 
     let cli = Cli::parse();
     if let Err(err) = run(cli).await {
+        if let Some(exit_err) = err.downcast_ref::<ExternalCommandExitError>() {
+            std::process::exit(exit_err.code);
+        }
         eprintln!("Error: {err:?}");
         std::process::exit(1);
     }

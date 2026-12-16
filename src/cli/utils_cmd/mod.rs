@@ -1,7 +1,7 @@
 //! `cleactl utils` subcommands (`gen-keypair`, `gen-jwt`, `show-jwt-claims`, `device-id`,
 //! `interfaces`, `triggers`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::api::auth::{
     AstarteService, decode_jwt_claims_unverified, generate_ecdsa_p256_keypair, generate_jwt,
 };
+use crate::cli::external::{ExternalSubcommand, discover_external_subcommands};
 use crate::config::base::load_base_configuration;
 use crate::config::cluster::load_cluster_configuration;
 use crate::config::context::load_context_configuration;
@@ -128,6 +129,8 @@ pub enum UtilsSubcommand {
         /// Output directory where `.1` manpage files will be written
         output_dir: PathBuf,
     },
+    /// List all available built-in and external subcommands
+    ListCommands,
 }
 
 #[derive(Debug, Args)]
@@ -280,7 +283,47 @@ pub fn handle_utils(cmd: UtilsCmd, globals: &GlobalOverrides) -> eyre::Result<()
             println!("Generated manpages in {}", output_dir.display());
             Ok(())
         }
+        UtilsSubcommand::ListCommands => {
+            let builtins = collect_builtin_commands();
+            let builtin_names: HashSet<String> = builtins.iter().map(|(n, _)| n.clone()).collect();
+            let externals = discover_external_subcommands(&builtin_names);
+            print!("{}", format_commands_list(&builtins, &externals));
+            Ok(())
+        }
     }
+}
+
+/// Collects visible built-in root subcommands and their descriptions, sorted by name.
+pub fn collect_builtin_commands() -> Vec<(String, String)> {
+    let cmd = crate::cli::Cli::command();
+    let mut builtins: Vec<(String, String)> = cmd
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+        .map(|sub| {
+            let name = sub.get_name().to_string();
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+            (name, about)
+        })
+        .collect();
+    builtins.sort_by(|a, b| a.0.cmp(&b.0));
+    builtins
+}
+
+/// Formats built-in and external subcommands as an aligned table.
+pub fn format_commands_list(
+    builtins: &[(String, String)],
+    externals: &[ExternalSubcommand],
+) -> String {
+    let mut tw = TabWriter::new(4);
+    tw.row(["COMMAND", "TYPE", "DESCRIPTION / PATH"]);
+    for (name, about) in builtins {
+        tw.row([name.as_str(), "built-in", about.as_str()]);
+    }
+    for ext in externals {
+        let path_str = ext.path.display().to_string();
+        tw.row([ext.name.as_str(), "external", path_str.as_str()]);
+    }
+    tw.render()
 }
 
 fn format_opt_vec(v: &Option<Vec<String>>) -> String {
@@ -761,5 +804,39 @@ mod tests {
             err,
             "private key not provided, and current context doesn't have a private housekeeping key"
         );
+    }
+
+    #[test]
+    fn test_collect_builtin_commands_and_format_list() {
+        let builtins = collect_builtin_commands();
+        let names: Vec<&str> = builtins.iter().map(|(n, _)| n.as_str()).collect();
+        for expected in [
+            "appengine",
+            "cluster",
+            "config",
+            "housekeeping",
+            "pairing",
+            "realm-management",
+            "utils",
+            "version",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing built-in command '{expected}' in {names:?}"
+            );
+        }
+        assert!(!names.contains(&"help"));
+        assert!(!names.contains(&"external"));
+
+        let externals = vec![ExternalSubcommand {
+            name: "kubernetes".to_string(),
+            path: PathBuf::from("/usr/local/bin/cleactl-kubernetes"),
+        }];
+        let rendered = format_commands_list(&builtins, &externals);
+        assert!(rendered.contains("COMMAND"));
+        assert!(rendered.contains("built-in"));
+        assert!(rendered.contains("external"));
+        assert!(rendered.contains("kubernetes"));
+        assert!(rendered.contains("/usr/local/bin/cleactl-kubernetes"));
     }
 }

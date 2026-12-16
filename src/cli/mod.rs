@@ -3,10 +3,13 @@
 pub mod appengine;
 pub mod cluster;
 pub mod config_cmd;
+pub mod external;
 pub mod housekeeping;
 pub mod pairing;
 pub mod realm;
 pub mod utils_cmd;
+
+use std::ffi::OsString;
 
 use clap::{Parser, Subcommand};
 
@@ -15,6 +18,7 @@ use crate::config::GlobalOverrides;
 use self::appengine::{AppEngineCmd, handle_appengine};
 use self::cluster::{ClusterCmd, handle_cluster};
 use self::config_cmd::{ConfigCmd, handle_config};
+use self::external::handle_external;
 use self::housekeeping::{HousekeepingCmd, handle_housekeeping};
 use self::pairing::{PairingCmd, handle_pairing};
 use self::realm::{RealmManagementCmd, handle_realm_management};
@@ -65,6 +69,9 @@ pub enum RootSubcommand {
     Utils(UtilsCmd),
     /// Show cleactl version
     Version,
+    /// Execute an external git-style subcommand (`cleactl-<name>` in `$PATH`)
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 impl Cli {
@@ -94,5 +101,6 @@ pub async fn run(cli: Cli) -> eyre::Result<()> {
             println!("cleactl {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        RootSubcommand::External(args) => handle_external(args, &globals).await,
     }
 }
