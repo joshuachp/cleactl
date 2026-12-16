@@ -688,9 +688,13 @@ users:
 fn test_cli_parses_all_commands_and_aliases() {
     let cases: &[&[&str]] = &[
         &["cleactl", "version"],
-        &["cleactl", "completion", "bash"],
-        &["cleactl", "completion", "zsh"],
-        &["cleactl", "completion", "fish"],
+        &["cleactl", "utils", "completions", "bash"],
+        &["cleactl", "utils", "completions", "zsh"],
+        &["cleactl", "utils", "completions", "fish"],
+        &["cleactl", "utils", "completions", "elvish"],
+        &["cleactl", "utils", "completions", "powershell"],
+        &["cleactl", "utils", "completions", "bash", "-o", "/tmp/out"],
+        &["cleactl", "utils", "manpages", "/tmp/man"],
         &["cleactl", "config", "clusters", "ls"],
         &["cleactl", "config", "cluster", "show", "c1"],
         &[
@@ -1002,6 +1006,53 @@ fn test_cli_gen_jwt_value_enum_parsing_and_help() {
         assert!(
             help.contains(expected),
             "expected '{expected}' in gen-jwt long help:\n{help}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_utils_completions_and_manpages_generation() {
+    let dir = TempDir::new().unwrap();
+
+    for (shell_arg, expected_file) in [
+        ("bash", "cleactl.bash"),
+        ("zsh", "_cleactl"),
+        ("fish", "cleactl.fish"),
+    ] {
+        let out_dir = dir.path().join(format!("comp_{shell_arg}"));
+        let cli = Cli::try_parse_from([
+            "cleactl",
+            "utils",
+            "completions",
+            shell_arg,
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        cleactl::cli::run(cli).await.unwrap();
+
+        let generated = std::fs::read_to_string(out_dir.join(expected_file)).unwrap();
+        assert!(
+            !generated.is_empty(),
+            "expected non-empty completion file {expected_file}"
+        );
+        assert!(
+            generated.contains("cleactl"),
+            "expected 'cleactl' in {expected_file}"
+        );
+    }
+
+    let man_dir = dir.path().join("man");
+    let cli =
+        Cli::try_parse_from(["cleactl", "utils", "manpages", man_dir.to_str().unwrap()]).unwrap();
+    cleactl::cli::run(cli).await.unwrap();
+
+    for page in ["cleactl.1", "cleactl-appengine.1", "cleactl-utils.1"] {
+        let content = std::fs::read_to_string(man_dir.join(page))
+            .unwrap_or_else(|e| panic!("missing manpage {page}: {e}"));
+        assert!(
+            content.contains(".TH"),
+            "expected ROFF '.TH' header in {page}"
         );
     }
 }

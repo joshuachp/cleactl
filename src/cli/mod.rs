@@ -8,7 +8,7 @@ pub mod pairing;
 pub mod realm;
 pub mod utils_cmd;
 
-use clap::{Command, CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 use crate::config::GlobalOverrides;
 
@@ -23,7 +23,6 @@ use self::utils_cmd::{UtilsCmd, handle_utils};
 #[derive(Debug, Parser)]
 #[command(
     name = env!("CARGO_PKG_NAME"),
-    display_name = "Edgehog Device Runtime",
     long_about = env!("CARGO_PKG_DESCRIPTION"),
     version,
 )]
@@ -66,24 +65,6 @@ pub enum RootSubcommand {
     Utils(UtilsCmd),
     /// Show cleactl version
     Version,
-    /// Generate shell completions
-    Completion(CompletionCmd),
-}
-
-#[derive(Debug, clap::Args)]
-pub struct CompletionCmd {
-    #[command(subcommand)]
-    pub shell: CompletionShell,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum CompletionShell {
-    /// Generate bash completions
-    Bash,
-    /// Generate zsh completions
-    Zsh,
-    /// Generate fish completions
-    Fish,
 }
 
 impl Cli {
@@ -113,69 +94,5 @@ pub async fn run(cli: Cli) -> eyre::Result<()> {
             println!("cleactl {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        RootSubcommand::Completion(c) => {
-            let cmd = Cli::command();
-            match c.shell {
-                CompletionShell::Bash => print!("{}", generate_bash_completion(&cmd)),
-                CompletionShell::Zsh => print!("{}", generate_zsh_completion(&cmd)),
-                CompletionShell::Fish => print!("{}", generate_fish_completion(&cmd)),
-            }
-            Ok(())
-        }
     }
-}
-
-fn generate_bash_completion(root: &Command) -> String {
-    let name = root.get_name();
-    let top_subs: Vec<&str> = root
-        .get_subcommands()
-        .filter(|s| !s.is_hide_set())
-        .map(Command::get_name)
-        .collect();
-    let opts: Vec<String> = root
-        .get_arguments()
-        .filter_map(|a| a.get_long().map(|l| format!("--{l}")))
-        .collect();
-    format!(
-        "_cleactl_completions() {{\n  local cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n  if [[ $COMP_CWORD -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W \"{} {}\" -- \"$cur\") )\n  fi\n}}\ncomplete -F _cleactl_completions {name}\n",
-        top_subs.join(" "),
-        opts.join(" ")
-    )
-}
-
-fn generate_zsh_completion(root: &Command) -> String {
-    let name = root.get_name();
-    let mut out = format!("#compdef {name}\n_{name}() {{\n  local -a commands\n  commands=(\n");
-    for sub in root.get_subcommands().filter(|s| !s.is_hide_set()) {
-        let desc = sub
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default()
-            .replace('\'', "'\\''");
-        out.push_str(&format!("    '{}:{}'\n", sub.get_name(), desc));
-    }
-    out.push_str("  )\n  _describe 'command' commands\n}\ncompdef _");
-    out.push_str(name);
-    out.push(' ');
-    out.push_str(name);
-    out.push('\n');
-    out
-}
-
-fn generate_fish_completion(root: &Command) -> String {
-    let name = root.get_name();
-    let mut out = String::new();
-    for sub in root.get_subcommands().filter(|s| !s.is_hide_set()) {
-        let desc = sub
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default()
-            .replace('\'', "\\'");
-        out.push_str(&format!(
-            "complete -c {name} -n '__fish_use_subcommand' -a '{}' -d '{}'\n",
-            sub.get_name(),
-            desc
-        ));
-    }
-    out
 }
