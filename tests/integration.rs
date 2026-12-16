@@ -695,6 +695,7 @@ fn test_cli_parses_all_commands_and_aliases() {
         &["cleactl", "utils", "completions", "powershell"],
         &["cleactl", "utils", "completions", "bash", "-o", "/tmp/out"],
         &["cleactl", "utils", "manpages", "/tmp/man"],
+        &["cleactl", "utils", "list-commands"],
         &["cleactl", "config", "clusters", "ls"],
         &["cleactl", "config", "cluster", "show", "c1"],
         &[
@@ -1055,4 +1056,210 @@ async fn test_utils_completions_and_manpages_generation() {
             "expected ROFF '.TH' header in {page}"
         );
     }
+    assert!(
+        !man_dir.join("cleactl-external.1").exists(),
+        "external subcommand should not produce a manpage"
+    );
+}
+
+#[test]
+fn test_cli_external_subcommand_parsing() {
+    use std::ffi::OsString;
+
+    // Flags after the external subcommand name must not be intercepted as global flags.
+    let parsed = Cli::try_parse_from([
+        "cleactl",
+        "kubernetes",
+        "get",
+        "pods",
+        "--help",
+        "-t",
+        "custom",
+        "--context",
+        "other",
+    ])
+    .unwrap();
+    assert_eq!(parsed.token, None);
+    assert_eq!(parsed.context, None);
+    match parsed.command {
+        RootSubcommand::External(args) => {
+            assert_eq!(
+                args,
+                vec![
+                    OsString::from("kubernetes"),
+                    OsString::from("get"),
+                    OsString::from("pods"),
+                    OsString::from("--help"),
+                    OsString::from("-t"),
+                    OsString::from("custom"),
+                    OsString::from("--context"),
+                    OsString::from("other"),
+                ]
+            );
+        }
+        other => panic!("expected External, got {other:?}"),
+    }
+
+    // Global flags before the external subcommand name are parsed on Cli.
+    let parsed_globals = Cli::try_parse_from([
+        "cleactl",
+        "--context",
+        "prod",
+        "--config-dir",
+        "/tmp/cfg",
+        "-u",
+        "https://api.example.com",
+        "-t",
+        "tok",
+        "--ignore-ssl-errors",
+        "kubernetes",
+        "--flag",
+    ])
+    .unwrap();
+    assert_eq!(parsed_globals.context.as_deref(), Some("prod"));
+    assert_eq!(parsed_globals.config_dir.as_deref(), Some("/tmp/cfg"));
+    assert_eq!(
+        parsed_globals.astarte_url.as_deref(),
+        Some("https://api.example.com")
+    );
+    assert_eq!(parsed_globals.token.as_deref(), Some("tok"));
+    assert!(parsed_globals.ignore_ssl_errors);
+    match parsed_globals.command {
+        RootSubcommand::External(args) => {
+            assert_eq!(
+                args,
+                vec![OsString::from("kubernetes"), OsString::from("--flag")]
+            );
+        }
+        other => panic!("expected External, got {other:?}"),
+    }
+
+    // Built-in subcommands still take precedence over External.
+    let version = Cli::try_parse_from(["cleactl", "version"]).unwrap();
+    assert!(matches!(version.command, RootSubcommand::Version));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_external_subcommand_execution_and_list_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = TempDir::new().unwrap();
+    let k8s_path = dir.path().join("cleactl-kubernetes");
+    std::fs::write(
+        &k8s_path,
+        r#"#!/bin/sh
+echo "COUNT=$#"
+echo "ARGS=$*"
+echo "CFG=$ASTARTE_CONFIG_DIR"
+echo "CTX=$ASTARTE_CONTEXT"
+echo "URL=$ASTARTECTL_URL"
+echo "TOK=$ASTARTECTL_TOKEN"
+echo "SSL=$ASTARTECTL_IGNORE_SSL_ERRORS"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&k8s_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fail_path = dir.path().join("cleactl-fail");
+    std::fs::write(&fail_path, "#!/bin/sh\necho \"boom\" >&2\nexit 42\n").unwrap();
+    std::fs::set_permissions(&fail_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut path_entries = vec![dir.path().to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&existing));
+    }
+    let test_path = std::env::join_paths(path_entries).unwrap();
+    let bin = env!("CARGO_BIN_EXE_cleactl");
+
+    // 1. Successful execution with global flags and verbatim trailing args.
+    let ok_out = Command::new(bin)
+        .env("PATH", &test_path)
+        .args([
+            "--context",
+            "prod",
+            "--config-dir",
+            "/tmp/c",
+            "-u",
+            "https://api.example.com",
+            "-t",
+            "tok",
+            "--ignore-ssl-errors",
+            "kubernetes",
+            "get",
+            "pods",
+            "--help",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ok_out.status.code(), Some(0));
+    let ok_stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(ok_stdout.contains("COUNT=3\n"), "stdout: {ok_stdout}");
+    assert!(
+        ok_stdout.contains("ARGS=get pods --help\n"),
+        "stdout: {ok_stdout}"
+    );
+    assert!(ok_stdout.contains("CFG=/tmp/c\n"), "stdout: {ok_stdout}");
+    assert!(ok_stdout.contains("CTX=prod\n"), "stdout: {ok_stdout}");
+    assert!(
+        ok_stdout.contains("URL=https://api.example.com\n"),
+        "stdout: {ok_stdout}"
+    );
+    assert!(ok_stdout.contains("TOK=tok\n"), "stdout: {ok_stdout}");
+    assert!(ok_stdout.contains("SSL=true\n"), "stdout: {ok_stdout}");
+
+    // 2. Non-zero exit code is propagated silently without Error: prefix.
+    let fail_out = Command::new(bin)
+        .env("PATH", &test_path)
+        .arg("fail")
+        .output()
+        .unwrap();
+    assert_eq!(fail_out.status.code(), Some(42));
+    let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
+    assert!(fail_stderr.contains("boom"), "stderr: {fail_stderr}");
+    assert!(
+        !fail_stderr.contains("Error:"),
+        "expected silent exit code propagation, got stderr: {fail_stderr}"
+    );
+
+    // 3. Missing external subcommand reports a helpful error.
+    let missing_out = Command::new(bin)
+        .env("PATH", &test_path)
+        .arg("does-not-exist")
+        .output()
+        .unwrap();
+    assert!(!missing_out.status.success());
+    let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        missing_stderr.contains("cleactl-does-not-exist"),
+        "stderr: {missing_stderr}"
+    );
+
+    // 4. `cleactl utils list-commands` lists built-ins and discovered external commands.
+    let list_out = Command::new(bin)
+        .env("PATH", &test_path)
+        .args(["utils", "list-commands"])
+        .output()
+        .unwrap();
+    assert_eq!(list_out.status.code(), Some(0));
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    for expected in [
+        "appengine",
+        "utils",
+        "version",
+        "built-in",
+        "kubernetes",
+        "external",
+    ] {
+        assert!(
+            list_stdout.contains(expected),
+            "expected '{expected}' in list-commands output:\n{list_stdout}"
+        );
+    }
+    assert!(
+        list_stdout.contains(k8s_path.to_str().unwrap()),
+        "expected '{}' in list-commands output:\n{list_stdout}",
+        k8s_path.display()
+    );
 }
