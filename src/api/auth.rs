@@ -81,7 +81,7 @@ impl FromStr for AstarteService {
             "channels" => Ok(Self::Channels),
             "flow" => Ok(Self::Flow),
             _ => Err(eyre!(
-                "invalid type '{s}'. Valid types are: housekeeping, realm-management, pairing, appengine, channels"
+                "invalid type '{s}'. Valid types are: housekeeping, realm-management, pairing, appengine, channels, flow"
             )),
         }
     }
@@ -429,5 +429,39 @@ mod tests {
         assert!(pub_pem.contains("BEGIN PUBLIC KEY"));
         let jwt_rsa = generate_full_access_jwt(rsa_pem.as_bytes(), 60).unwrap();
         assert!(is_jwt_valid_for_service(&jwt_rsa, AstarteService::Pairing).unwrap());
+    }
+
+    #[test]
+    fn test_astarte_service_from_str_all_valid_and_invalid() {
+        for &svc in AstarteService::ALL {
+            assert_eq!(AstarteService::from_str(svc.as_str()).unwrap(), svc);
+        }
+
+        for invalid in ["invalid", "all-realm-apis"] {
+            let err = AstarteService::from_str(invalid).unwrap_err().to_string();
+            assert!(err.contains("flow"), "expected 'flow' in error: {err}");
+            for &svc in AstarteService::ALL {
+                assert!(
+                    err.contains(svc.as_str()),
+                    "expected '{}' in error: {err}",
+                    svc.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_all_realm_apis_constant() {
+        assert_eq!(AstarteService::ALL_REALM_APIS.len(), 5);
+        for svc in [
+            AstarteService::AppEngine,
+            AstarteService::Channels,
+            AstarteService::Flow,
+            AstarteService::Pairing,
+            AstarteService::RealmManagement,
+        ] {
+            assert!(AstarteService::ALL_REALM_APIS.contains(&svc));
+        }
+        assert!(!AstarteService::ALL_REALM_APIS.contains(&AstarteService::Housekeeping));
     }
 }
