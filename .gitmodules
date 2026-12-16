@@ -1,0 +1,6 @@
+[submodule "astartectl"]
+	path = astartectl
+	url = git@github.com:astarte-platform/astartectl.git
+[submodule "astarte-device-sdk-rust"]
+	path = astarte-device-sdk-rust
+	url = git@github.com:astarte-platform/astarte-device-sdk-rust
