@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use astarte_interfaces::Interface;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Subcommand, ValueEnum};
 use eyre::{Context, eyre};
 use uuid::Uuid;
 
@@ -115,6 +115,19 @@ pub enum UtilsSubcommand {
     Interfaces(UtilsInterfacesCmd),
     /// Trigger utilities
     Triggers(UtilsTriggersCmd),
+    /// Generate shell completions
+    Completions {
+        /// Target shell (bash, elvish, fish, powershell, zsh)
+        shell: clap_complete::Shell,
+        /// Optional directory to write the completion file into (writes to stdout if omitted)
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+    },
+    /// Generate manpages for cleactl and all subcommands
+    Manpages {
+        /// Output directory where `.1` manpage files will be written
+        output_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -239,6 +252,34 @@ pub fn handle_utils(cmd: UtilsCmd, globals: &GlobalOverrides) -> eyre::Result<()
                 }
             }
         },
+        UtilsSubcommand::Completions { shell, output } => {
+            let mut cmd = crate::cli::Cli::command();
+            let bin_name = cmd.get_name().to_string();
+            if let Some(dir) = output {
+                fs::create_dir_all(&dir)
+                    .wrap_err_with(|| format!("failed to create directory {}", dir.display()))?;
+                let path = clap_complete::generate_to(shell, &mut cmd, bin_name, &dir)
+                    .wrap_err("failed to generate shell completions")?;
+                println!("Wrote {}", path.display());
+            } else {
+                let mut buf = Vec::new();
+                clap_complete::generate(shell, &mut cmd, bin_name, &mut buf);
+                if let Err(err) = std::io::Write::write_all(&mut std::io::stdout(), &buf)
+                    && err.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    return Err(err.into());
+                }
+            }
+            Ok(())
+        }
+        UtilsSubcommand::Manpages { output_dir } => {
+            fs::create_dir_all(&output_dir)
+                .wrap_err_with(|| format!("failed to create directory {}", output_dir.display()))?;
+            clap_mangen::generate_to(crate::cli::Cli::command(), &output_dir)
+                .wrap_err("failed to generate manpages")?;
+            println!("Generated manpages in {}", output_dir.display());
+            Ok(())
+        }
     }
 }
 
