@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use mockito::Server;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
@@ -13,10 +13,11 @@ use cleactl::api::appengine::{
 };
 use cleactl::api::housekeeping::CreateRealmRequest;
 use cleactl::api::{AstarteClient, CurlPrintedError, ServiceUrls};
-use cleactl::cli::Cli;
 use cleactl::cli::cluster::kube::KubeClient;
 use cleactl::cli::cluster::migrate_from_file;
 use cleactl::cli::cluster::migration::v1alpha3_to_v2alpha1::run_conversion;
+use cleactl::cli::utils_cmd::{JwtApiType, UtilsSubcommand};
+use cleactl::cli::{Cli, RootSubcommand};
 use cleactl::config::yaml::parse_yaml_to_json;
 use cleactl::models::trigger::AstarteTrigger;
 
@@ -860,6 +861,14 @@ fn test_cli_parses_all_commands_and_aliases() {
             "-e",
             "600",
         ],
+        &[
+            "cleactl",
+            "utils",
+            "gen-jwt",
+            "all-realm-apis",
+            "-c",
+            "appengine:GET::.*,pairing:POST::.*",
+        ],
         &["cleactl", "utils", "show-jwt-claims", "a.b.c", "-p"],
         &["cleactl", "utils", "device-id", "generate-random"],
         &["cleactl", "utils", "interfaces", "validate", "i.json"],
@@ -879,5 +888,120 @@ fn test_cli_parses_all_commands_and_aliases() {
 
     for argv in cases {
         Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}"));
+    }
+}
+
+#[test]
+fn test_cli_gen_jwt_value_enum_parsing_and_help() {
+    let valid_mappings = [
+        ("housekeeping", JwtApiType::Housekeeping),
+        ("realm-management", JwtApiType::RealmManagement),
+        ("pairing", JwtApiType::Pairing),
+        ("appengine", JwtApiType::AppEngine),
+        ("channels", JwtApiType::Channels),
+        ("flow", JwtApiType::Flow),
+        ("all-realm-apis", JwtApiType::AllRealmApis),
+    ];
+
+    for (raw, expected) in valid_mappings {
+        let parsed = Cli::try_parse_from(["cleactl", "utils", "gen-jwt", raw]).unwrap();
+        match parsed.command {
+            RootSubcommand::Utils(u) => match u.command {
+                UtilsSubcommand::GenJwt { types, .. } => assert_eq!(types, vec![expected]),
+                other => panic!("expected GenJwt, got {other:?}"),
+            },
+            other => panic!("expected Utils, got {other:?}"),
+        }
+    }
+
+    for argv in [
+        vec![
+            "cleactl",
+            "utils",
+            "gen-jwt",
+            "all-realm-apis",
+            "-k",
+            "realm.key",
+            "-e",
+            "0",
+            "-c",
+            "appengine:GET::.*",
+            "-c",
+            "pairing:POST::.*",
+        ],
+        vec![
+            "cleactl",
+            "utils",
+            "gen-jwt",
+            "all-realm-apis",
+            "-k",
+            "realm.key",
+            "-e",
+            "0",
+            "-c",
+            "appengine:GET::.*,pairing:POST::.*",
+        ],
+    ] {
+        let parsed = Cli::try_parse_from(argv).unwrap();
+        match parsed.command {
+            RootSubcommand::Utils(u) => match u.command {
+                UtilsSubcommand::GenJwt {
+                    types,
+                    private_key,
+                    claims,
+                    expiry,
+                } => {
+                    assert_eq!(types, vec![JwtApiType::AllRealmApis]);
+                    assert_eq!(private_key, "realm.key");
+                    assert_eq!(
+                        claims,
+                        vec![
+                            "appengine:GET::.*".to_string(),
+                            "pairing:POST::.*".to_string()
+                        ]
+                    );
+                    assert_eq!(expiry, 0);
+                }
+                other => panic!("expected GenJwt, got {other:?}"),
+            },
+            other => panic!("expected Utils, got {other:?}"),
+        }
+    }
+
+    let invalid_err = Cli::try_parse_from(["cleactl", "utils", "gen-jwt", "invalid-type"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        invalid_err.contains("all-realm-apis"),
+        "expected 'all-realm-apis' in parse error: {invalid_err}"
+    );
+    assert!(
+        invalid_err.contains("flow"),
+        "expected 'flow' in parse error: {invalid_err}"
+    );
+
+    assert!(Cli::try_parse_from(["cleactl", "utils", "gen-jwt"]).is_err());
+
+    let mut cmd = Cli::command();
+    let gen_jwt = cmd
+        .find_subcommand_mut("utils")
+        .unwrap()
+        .find_subcommand_mut("gen-jwt")
+        .unwrap();
+    let help = gen_jwt.render_long_help().to_string();
+    for expected in [
+        "all-realm-apis",
+        "housekeeping",
+        "realm-management",
+        "pairing",
+        "appengine",
+        "channels",
+        "flow",
+        "cleactl utils gen-jwt all-realm-apis",
+    ] {
+        assert!(
+            help.contains(expected),
+            "expected '{expected}' in gen-jwt long help:\n{help}"
+        );
     }
 }
