@@ -22,9 +22,10 @@ use self::utils_cmd::{UtilsCmd, handle_utils};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "cleactl",
-    about = "cleactl helps you manage your Astarte deployment.",
-    disable_version_flag = true
+    name = env!("CARGO_PKG_NAME"),
+    display_name = "Edgehog Device Runtime",
+    long_about = env!("CARGO_PKG_DESCRIPTION"),
+    version,
 )]
 pub struct Cli {
     /// Config directory (default is platform config dir / astarte)

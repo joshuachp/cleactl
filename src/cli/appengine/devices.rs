@@ -1,12 +1,13 @@
 //! `cleactl appengine devices` subcommands.
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
 
 use astarte_interfaces::schema::{Aggregation, InterfaceType, Ownership};
 use astarte_interfaces::{AggregationIndividual, Interface, InterfaceMapping, MappingPath};
-use chrono::{DateTime, Duration, Utc};
 use clap::{Args, Subcommand};
 use eyre::{Context, eyre};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
 
 use crate::api::AstarteClient;
@@ -383,7 +384,7 @@ pub async fn handle_devices(
 
 #[derive(Debug)]
 struct ParsedFilters {
-    active_since: Option<DateTime<Utc>>,
+    active_since: Option<Timestamp>,
     connected: Option<bool>,
 }
 
@@ -399,10 +400,9 @@ fn parse_device_filters(filters: &[String]) -> eyre::Result<ParsedFilters> {
         }
         match parts[0] {
             "active-since" => {
-                let dt = DateTime::parse_from_rfc3339(parts[1])
-                    .wrap_err("invalid RFC3339 timestamp for active-since")?
-                    .with_timezone(&Utc);
-                if dt > Utc::now() {
+                let dt = Timestamp::from_str(parts[1])
+                    .wrap_err("invalid RFC3339 timestamp for active-since")?;
+                if dt > Timestamp::now() {
                     return Err(eyre!("active-since timestamp cannot be in the future"));
                 }
                 out.active_since = Some(dt);
@@ -546,10 +546,10 @@ pub fn format_device_details(d: &DeviceDetails) -> String {
     tw.render()
 }
 
-fn format_opt_dt(dt: Option<DateTime<Utc>>) -> String {
+fn format_opt_dt(dt: Option<Timestamp>) -> String {
     dt.map_or_else(
         || "0001-01-01 00:00:00 +0000 UTC".to_string(),
-        |d| d.format("%Y-%m-%d %H:%M:%S %z UTC").to_string(),
+        |d| d.strftime("%Y-%m-%d %H:%M:%S %z UTC").to_string(),
     )
 }
 
@@ -808,14 +808,14 @@ fn format_snapshot_val(v: &Value) -> String {
     }
 }
 
-fn format_sample_ts(ts: Option<DateTime<Utc>>, output_fmt: &str) -> String {
+fn format_sample_ts(ts: Option<Timestamp>, output_fmt: &str) -> String {
     let Some(dt) = ts else {
         return String::new();
     };
     if output_fmt == "csv" {
-        dt.to_rfc3339()
+        dt.to_string()
     } else {
-        dt.format("%Y-%m-%d %H:%M:%S%.f %z UTC").to_string()
+        dt.strftime("%Y-%m-%d %H:%M:%S%.f %z UTC").to_string()
     }
 }
 
@@ -846,7 +846,7 @@ async fn handle_get_samples(
         Some(parse_datetime(since_str, true)?)
     };
     let to_time = if to_str.is_empty() {
-        Utc::now()
+        Timestamp::now()
     } else {
         parse_datetime(to_str, true)?
     };
@@ -894,7 +894,7 @@ async fn handle_get_samples(
     };
 
     let mut cur_since = since_time;
-    let mut cur_since_after: Option<DateTime<Utc>> = None;
+    let mut cur_since_after: Option<Timestamp> = None;
     let mut cur_to = Some(to_time);
     let mut collected_array: Vec<Value> = Vec::new();
     let mut collected_map: Map<String, Value> = Map::new();
@@ -926,8 +926,8 @@ async fn handle_get_samples(
             .await?;
 
         let mut page_count = 0usize;
-        let mut min_ts: Option<DateTime<Utc>> = None;
-        let mut max_ts: Option<DateTime<Utc>> = None;
+        let mut min_ts: Option<Timestamp> = None;
+        let mut max_ts: Option<Timestamp> = None;
 
         match raw {
             Value::Array(arr) => {
@@ -993,7 +993,9 @@ async fn handle_get_samples(
                 let Some(ts) = min_ts else {
                     break;
                 };
-                let next_to = ts - Duration::milliseconds(1);
+                let Ok(next_to) = ts.checked_sub(SignedDuration::from_millis(1)) else {
+                    break;
+                };
                 if since_time.is_some_and(|s| next_to < s) {
                     break;
                 }
@@ -1107,14 +1109,12 @@ fn count_map_items(map: &Map<String, Value>, is_aggregate: bool) -> usize {
     map.values().map(|v| v.as_array().map_or(1, Vec::len)).sum()
 }
 
-fn extract_ts_from_sample(v: &Value) -> Option<DateTime<Utc>> {
+fn extract_ts_from_sample(v: &Value) -> Option<Timestamp> {
     let ts_str = v
         .get("timestamp")
         .or_else(|| v.get("reception_timestamp"))
         .and_then(Value::as_str)?;
-    DateTime::parse_from_rfc3339(ts_str)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
+    Timestamp::from_str(ts_str).ok()
 }
 
 async fn handle_publish_datastream(

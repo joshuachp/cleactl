@@ -209,9 +209,16 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Error returned when `--to-curl` printed the curl command and the handler should exit cleanly.
-#[derive(Debug, thiserror::Error)]
-#[error("curl printed")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurlPrintedError;
+
+impl std::fmt::Display for CurlPrintedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("curl printed")
+    }
+}
+
+impl std::error::Error for CurlPrintedError {}
 
 /// Shared Astarte REST client initialized with `astarte-device-tls`.
 #[derive(Clone)]

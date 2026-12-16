@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Utc};
 use eyre::{Context, eyre};
 use indexmap::IndexMap;
+use jiff::Timestamp;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,13 +76,13 @@ pub struct DeviceDetails {
     #[serde(default)]
     pub credentials_inhibited: bool,
     #[serde(default)]
-    pub last_connection: Option<DateTime<Utc>>,
+    pub last_connection: Option<Timestamp>,
     #[serde(default)]
-    pub last_disconnection: Option<DateTime<Utc>>,
+    pub last_disconnection: Option<Timestamp>,
     #[serde(default)]
-    pub first_registration: Option<DateTime<Utc>>,
+    pub first_registration: Option<Timestamp>,
     #[serde(default)]
-    pub first_credentials_request: Option<DateTime<Utc>>,
+    pub first_credentials_request: Option<Timestamp>,
     #[serde(default)]
     pub last_seen_ip: String,
     #[serde(default)]
@@ -130,14 +130,14 @@ pub struct DatastreamIndividualValue {
     #[serde(default)]
     pub value: Value,
     #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
+    pub timestamp: Option<Timestamp>,
     #[serde(default)]
-    pub reception_timestamp: Option<DateTime<Utc>>,
+    pub reception_timestamp: Option<Timestamp>,
 }
 
 impl DatastreamIndividualValue {
     /// Returns explicit `timestamp` if present, otherwise `reception_timestamp`.
-    pub fn effective_timestamp(&self) -> Option<DateTime<Utc>> {
+    pub fn effective_timestamp(&self) -> Option<Timestamp> {
         self.timestamp.or(self.reception_timestamp)
     }
 }
@@ -146,7 +146,7 @@ impl DatastreamIndividualValue {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DatastreamObjectValue {
     #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
+    pub timestamp: Option<Timestamp>,
     #[serde(flatten)]
     pub values: IndexMap<String, Value>,
 }
@@ -566,9 +566,9 @@ impl AstarteClient {
         id_type: DeviceIdentifierType,
         interface_name: &str,
         path: &str,
-        since: Option<DateTime<Utc>>,
-        since_after: Option<DateTime<Utc>>,
-        to: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
+        since_after: Option<Timestamp>,
+        to: Option<Timestamp>,
         limit: usize,
     ) -> eyre::Result<Value> {
         let mut extra = vec!["interfaces", interface_name];
@@ -586,13 +586,13 @@ impl AstarteClient {
             q.append_pair("limit", &limit.to_string());
             q.append_pair("keep_milliseconds", "true");
             if let Some(s) = since {
-                q.append_pair("since", &s.to_rfc3339());
+                q.append_pair("since", &s.to_string());
             }
             if let Some(sa) = since_after {
-                q.append_pair("since_after", &sa.to_rfc3339());
+                q.append_pair("since_after", &sa.to_string());
             }
             if let Some(t) = to {
-                q.append_pair("to", &t.to_rfc3339());
+                q.append_pair("to", &t.to_string());
             }
         }
 

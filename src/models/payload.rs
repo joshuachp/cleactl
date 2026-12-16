@@ -1,11 +1,16 @@
 //! AppEngine data payload parsing and datetime utilities.
 
+use std::str::FromStr;
+
 use astarte_interfaces::schema::MappingType;
 use astarte_interfaces::{Interface, InterfaceMapping, MappingPath};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use eyre::{Context, eyre};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime as CivilDateTime};
+use jiff::fmt::rfc2822;
+use jiff::tz::TimeZone;
 use serde_json::{Map, Number, Value};
 
 /// Parses a `MappingType` from its Astarte string name (e.g. `"double"`, `"integerarray"`).
@@ -43,65 +48,75 @@ pub fn parse_go_bool(s: &str) -> eyre::Result<bool> {
 /// When `default_local` is `true` (matching `dateparse.ParseLocal`), naive timestamps without a
 /// timezone offset are interpreted in the local timezone before converting to UTC; otherwise they
 /// are interpreted in UTC (matching `dateparse.ParseAny`).
-pub fn parse_datetime(s: &str, default_local: bool) -> eyre::Result<DateTime<Utc>> {
+pub fn parse_datetime(s: &str, default_local: bool) -> eyre::Result<Timestamp> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return Err(eyre!("empty datetime string"));
     }
 
     // 1. Offset-aware formats
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
+    if let Ok(ts) = Timestamp::from_str(trimmed) {
+        return Ok(ts);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
+    if let Ok(zdt) = rfc2822::parse(trimmed) {
+        return Ok(zdt.timestamp());
     }
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f %z",
+        "%Y-%m-%d %H:%M:%S%.f %:z",
         "%Y-%m-%d %H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
         "%Y-%m-%d %H:%M:%S %z",
+        "%Y-%m-%d %H:%M:%S %:z",
         "%Y-%m-%d %H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%:z",
         "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%dT%H:%M:%S%.f%:z",
         "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S%:z",
         "%Y/%m/%d %H:%M:%S %z",
+        "%Y/%m/%d %H:%M:%S %:z",
         "%Y/%m/%d %H:%M:%S%z",
+        "%Y/%m/%d %H:%M:%S%:z",
     ] {
-        if let Ok(dt) = DateTime::parse_from_str(trimmed, fmt) {
-            return Ok(dt.with_timezone(&Utc));
+        if let Ok(ts) = Timestamp::strptime(fmt, trimmed) {
+            return Ok(ts);
         }
     }
 
-    // Handle trailing " UTC" or " Z"
+    // Handle trailing " UTC"
     if let Some(stripped) = trimmed.strip_suffix(" UTC")
         && let Ok(naive) = parse_naive_datetime(stripped)
     {
-        return Ok(Utc.from_utc_datetime(&naive));
+        return naive
+            .to_zoned_datetime(TimeZone::UTC)
+            .map(|zdt| zdt.timestamp())
+            .wrap_err("invalid UTC datetime");
     }
+
+    let default_tz = || {
+        if default_local {
+            TimeZone::system()
+        } else {
+            TimeZone::UTC
+        }
+    };
 
     // 2. Naive datetime formats
     if let Ok(naive) = parse_naive_datetime(trimmed) {
-        if default_local {
-            let local_dt = Local
-                .from_local_datetime(&naive)
-                .earliest()
-                .ok_or_else(|| eyre!("ambiguous or invalid local datetime '{trimmed}'"))?;
-            return Ok(local_dt.with_timezone(&Utc));
-        }
-        return Ok(Utc.from_utc_datetime(&naive));
+        return naive
+            .to_zoned_datetime(default_tz())
+            .map(|zdt| zdt.timestamp())
+            .wrap_err_with(|| format!("ambiguous or invalid datetime '{trimmed}'"));
     }
 
     // 3. Date-only formats
     for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%d-%m-%Y"] {
-        if let Ok(date) = NaiveDate::parse_from_str(trimmed, fmt) {
-            let naive = date.and_hms_opt(0, 0, 0).expect("midnight is valid");
-            if default_local {
-                let local_dt = Local
-                    .from_local_datetime(&naive)
-                    .earliest()
-                    .ok_or_else(|| eyre!("invalid local date '{trimmed}'"))?;
-                return Ok(local_dt.with_timezone(&Utc));
-            }
-            return Ok(Utc.from_utc_datetime(&naive));
+        if let Ok(date) = Date::strptime(fmt, trimmed) {
+            return date
+                .to_zoned_datetime(default_tz())
+                .map(|zdt| zdt.timestamp())
+                .wrap_err_with(|| format!("invalid date '{trimmed}'"));
         }
     }
 
@@ -109,10 +124,10 @@ pub fn parse_datetime(s: &str, default_local: bool) -> eyre::Result<DateTime<Utc
     if let Ok(ts) = trimmed.parse::<i64>() {
         // Heuristic: >= 1e11 treated as milliseconds, else seconds (matches dateparse)
         if ts.abs() >= 100_000_000_000 {
-            if let Some(dt) = DateTime::from_timestamp_millis(ts) {
+            if let Ok(dt) = Timestamp::from_millisecond(ts) {
                 return Ok(dt);
             }
-        } else if let Some(dt) = DateTime::from_timestamp(ts, 0) {
+        } else if let Ok(dt) = Timestamp::from_second(ts) {
             return Ok(dt);
         }
     }
@@ -120,7 +135,8 @@ pub fn parse_datetime(s: &str, default_local: bool) -> eyre::Result<DateTime<Utc
     Err(eyre!("could not parse datetime '{s}'"))
 }
 
-fn parse_naive_datetime(s: &str) -> eyre::Result<NaiveDateTime> {
+fn parse_naive_datetime(s: &str) -> eyre::Result<CivilDateTime> {
+    let trimmed = s.trim();
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
@@ -135,7 +151,7 @@ fn parse_naive_datetime(s: &str) -> eyre::Result<NaiveDateTime> {
         "%m/%d/%Y %I:%M:%S %p",
         "%m/%d/%Y %I:%M %p",
     ] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(s.trim(), fmt) {
+        if let Ok(naive) = CivilDateTime::strptime(fmt, trimmed) {
             return Ok(naive);
         }
     }
@@ -183,7 +199,7 @@ pub fn parse_send_data_payload(payload: &str, mapping_type: MappingType) -> eyre
         }
         MappingType::DateTime => {
             let dt = parse_datetime(payload, false)?;
-            Ok(Value::String(dt.to_rfc3339()))
+            Ok(Value::String(dt.to_string()))
         }
         MappingType::DoubleArray => parse_array_payload(payload, MappingType::Double),
         MappingType::IntegerArray => parse_array_payload(payload, MappingType::Integer),
@@ -398,8 +414,64 @@ mod tests {
         assert!(parse_send_data_payload("not-base64!", MappingType::BinaryBlob).is_err());
         assert_eq!(
             parse_send_data_payload("2024-01-15T12:00:00Z", MappingType::DateTime).unwrap(),
-            Value::String("2024-01-15T12:00:00+00:00".into())
+            Value::String("2024-01-15T12:00:00Z".into())
         );
+    }
+
+    #[test]
+    fn test_parse_datetime_formats() {
+        let expected = Timestamp::from_str("2024-01-15T12:30:45Z").unwrap();
+
+        // RFC 3339 / offset
+        assert_eq!(
+            parse_datetime("2024-01-15T12:30:45Z", false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            parse_datetime("2024-01-15T14:30:45+02:00", false).unwrap(),
+            expected
+        );
+        // RFC 2822
+        assert_eq!(
+            parse_datetime("Mon, 15 Jan 2024 12:30:45 +0000", false).unwrap(),
+            expected
+        );
+        // Space-separated with offset and UTC suffix
+        assert_eq!(
+            parse_datetime("2024-01-15 12:30:45 +0000", false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            parse_datetime("2024-01-15 12:30:45 +00:00", false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            parse_datetime("2024-01-15 12:30:45 UTC", false).unwrap(),
+            expected
+        );
+        // Naive UTC
+        assert_eq!(
+            parse_datetime("2024-01-15 12:30:45", false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            parse_datetime("2024/01/15 12:30:45", false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            parse_datetime("01/15/2024 12:30:45 PM", false).unwrap(),
+            expected
+        );
+        // Date-only
+        let midnight = Timestamp::from_str("2024-01-15T00:00:00Z").unwrap();
+        assert_eq!(parse_datetime("2024-01-15", false).unwrap(), midnight);
+        assert_eq!(parse_datetime("15-01-2024", false).unwrap(), midnight);
+        // Local timezone conversion does not error
+        assert!(parse_datetime("2024-01-15 12:30:45", true).is_ok());
+        assert!(parse_datetime("2024-01-15", true).is_ok());
+        // Unix seconds and milliseconds
+        assert_eq!(parse_datetime("1705321845", false).unwrap(), expected);
+        assert_eq!(parse_datetime("1705321845000", false).unwrap(), expected);
     }
 
     #[test]
